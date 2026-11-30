@@ -1854,6 +1854,7 @@ test('workspace idle timeout keeps one hidden blank BMG tab', async (t) => {
   const navigateCalls = [];
   const javascriptCalls = [];
   const hiddenHwnds = [];
+  const idleEvents = [];
   const setTimer = (fn, delay) => {
     const timer = { fn, delay, cancelled: false, unref() {} };
     scheduledTimer = timer;
@@ -1866,6 +1867,7 @@ test('workspace idle timeout keeps one hidden blank BMG tab', async (t) => {
   const router = new BrowserWorkspaceRouter({
     enabled: true,
     idleTimeoutMs: 1000,
+    onIdleEvent: (event, details) => idleEvents.push({ event, ...details }),
     clock: () => now,
     setTimer,
     clearTimer,
@@ -1913,6 +1915,9 @@ test('workspace idle timeout keeps one hidden blank BMG tab', async (t) => {
     params: { name: 'chrome_get_web_content', arguments: { textContent: true } },
   });
   assert.equal(first.params.arguments.windowId, 7001);
+  await router.showWorkspace();
+  assert.equal(router.explicitlyVisible, true);
+  hiddenHwnds.length = 0;
   assert.equal(scheduledTimer.delay, 1000);
   const staleTimer = scheduledTimer;
 
@@ -1940,6 +1945,11 @@ test('workspace idle timeout keeps one hidden blank BMG tab', async (t) => {
   assert.equal(router.windowId, 7001);
   assert.equal(router.tabId, 7002);
   assert.equal(router.visible, false);
+  assert.equal(router.explicitlyVisible, false);
+  assert.equal(JSON.parse(fs.readFileSync(router.stateFile, 'utf8')).visible, false);
+  assert.ok(idleEvents.some((event) => event.event === 'workspace_idle_completed'));
+  assert.ok(idleEvents.some((event) => event.event === 'workspace_idle_scheduled'
+    && event.next_cleanup_at === new Date(1900).toISOString()));
   assert.equal(scheduledTimer.delay, 1000);
 
   now = 1901;
@@ -1949,6 +1959,39 @@ test('workspace idle timeout keeps one hidden blank BMG tab', async (t) => {
   });
   assert.equal(fresh.params.arguments.windowId, 7001);
   assert.equal(fresh.params.arguments.tabId, 7002);
+  await router.settleToolCall(fresh, workspaceToolMessage({ success: true }));
+  assert.equal(router.visible, false);
+  assert.deepEqual(hiddenHwnds, [7003, 7003]);
+});
+
+test('new activity during idle tab closing cancels remaining cleanup', async (t) => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bmg-idle-race-'));
+  let now = 0;
+  let timer;
+  let hides = 0;
+  const router = new BrowserWorkspaceRouter({
+    enabled: true, idleTimeoutMs: 1000, clock: () => now,
+    stateFile: path.join(rootDir, 'workspace.json'),
+    setTimer: (fn, delay) => (timer = { fn, delay, unref() {} }),
+    clearTimer: () => {},
+    ensureWindowHidden: async () => { hides += 1; },
+    callTool: async (name) => {
+      if (name === 'get_windows_and_tabs') return workspaceToolMessage({ windows: [
+        { windowId: 8001, tabs: [{ tabId: 8002 }, { tabId: 8004 }] },
+      ] });
+      if (name === 'chrome_close_tabs') { now = 1100; router.markActivity(); }
+      return workspaceToolMessage({ success: true });
+    },
+  });
+  t.after(async () => { await router.close(); fs.rmSync(rootDir, { recursive: true, force: true }); });
+  Object.assign(router, { windowId: 8001, tabId: 8002, hwnd: 8003, windowMarker: 'test', visible: true, explicitlyVisible: true });
+  router.scheduleIdleCleanup();
+  now = 1000;
+  await timer.fn();
+  assert.equal(hides, 0);
+  assert.equal(router.explicitlyVisible, true);
+  assert.equal(router.lastActivityAt, 1100);
+  assert.equal(timer.delay, 1000);
 });
 
 test('workspace idle cleanup logs the failing stage and reschedules', async (t) => {

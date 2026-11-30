@@ -183,6 +183,7 @@ export class BrowserWorkspaceRouter {
     recoverBrowser = null,
     probeBrowserTransport = null,
     onRecoveryEvent = null,
+    onIdleEvent = null,
     recoveryDelaysMs = [1000, 2500, 5000],
     wait = (delay) => new Promise((resolve) => setTimeout(resolve, delay)),
     idleTimeoutMs = 30 * 60 * 1000,
@@ -208,6 +209,7 @@ export class BrowserWorkspaceRouter {
     this.probeBrowserTransport = typeof probeBrowserTransport === 'function'
       ? probeBrowserTransport : null;
     this.onRecoveryEvent = typeof onRecoveryEvent === 'function' ? onRecoveryEvent : null;
+    this.onIdleEvent = typeof onIdleEvent === 'function' ? onIdleEvent : null;
     this.recoveryDelaysMs = Array.isArray(recoveryDelaysMs)
       ? recoveryDelaysMs.map(Number).filter((delay) => Number.isFinite(delay) && delay >= 0)
       : [];
@@ -225,6 +227,7 @@ export class BrowserWorkspaceRouter {
     this.idleTimer = null;
     this.idleCleanup = null;
     this.lastActivityAt = this.clock();
+    this.lastCallAt = null;
     this.activityGeneration = 0;
     const state = loadState(stateFile);
     this.windowId = state?.windowId || null;
@@ -234,7 +237,7 @@ export class BrowserWorkspaceRouter {
     this.processId = state?.processId || null;
     this.processStartTimeUtc = state?.processStartTimeUtc || null;
     this.visible = state?.visible === true;
-    // Preserve an explicitly visible workspace until an explicit hide.
+    // Preserve explicit visibility until a hide or successful idle cleanup.
     this.explicitlyVisible = this.visible;
     this.validated = false;
     this.initializing = null;
@@ -292,8 +295,17 @@ export class BrowserWorkspaceRouter {
   markActivity() {
     if (!this.enabled || this.idleTimeoutMs === 0) return;
     this.lastActivityAt = this.clock();
+    this.lastCallAt = this.lastActivityAt;
     this.activityGeneration += 1;
     this.scheduleIdleCleanup();
+  }
+
+  recordIdleEvent(event, details = {}) {
+    try {
+      this.onIdleEvent?.(event, { ...details });
+    } catch {
+      this.logger?.error?.('BMG idle diagnostic log write failed.');
+    }
   }
 
   scheduleIdleCleanup() {
@@ -309,6 +321,11 @@ export class BrowserWorkspaceRouter {
     }, delay);
     this.idleTimer = timer;
     timer?.unref?.();
+    this.recordIdleEvent('workspace_idle_scheduled', {
+      last_call_at: this.lastCallAt === null ? null : new Date(this.lastCallAt).toISOString(),
+      idle_since: new Date(this.lastActivityAt).toISOString(),
+      next_cleanup_at: new Date(this.lastActivityAt + this.idleTimeoutMs).toISOString(),
+    });
   }
 
   async runIdleCleanup(generation) {
@@ -320,8 +337,11 @@ export class BrowserWorkspaceRouter {
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       this.logger?.error?.(`BMG workspace idle cleanup failed: ${detail}; it will retry after the timeout.`);
-      this.lastActivityAt = this.clock();
-      this.scheduleIdleCleanup();
+      this.recordIdleEvent('workspace_idle_failed', { error_code: recoveryErrorCode(error) });
+      if (generation === this.activityGeneration) {
+        this.lastActivityAt = this.clock();
+        this.scheduleIdleCleanup();
+      }
     } finally {
       if (this.idleCleanup === cleanup) this.idleCleanup = null;
     }
@@ -336,6 +356,8 @@ export class BrowserWorkspaceRouter {
     }
     if (!this.windowId) return;
 
+    this.recordIdleEvent('workspace_idle_started');
+
     const targetWindowId = this.windowId;
     let message;
     try {
@@ -344,7 +366,10 @@ export class BrowserWorkspaceRouter {
       const detail = error instanceof Error ? error.message : String(error);
       throw new Error(`enumerate-windows: ${detail}`);
     }
-    if (generation !== this.activityGeneration) return;
+    if (generation !== this.activityGeneration) {
+      this.recordIdleEvent('workspace_idle_cancelled', { stage: 'enumerate-windows' });
+      return;
+    }
     const data = parseToolData(message);
     const windows = Array.isArray(data?.windows) ? data.windows : [];
     const targetWindow = windows.find((item) => item?.windowId === targetWindowId);
@@ -376,7 +401,10 @@ export class BrowserWorkspaceRouter {
     if (toolResultIsError(blankMessage)) {
       throw new Error('reset-to-blank: upstream tool returned an error.');
     }
-    if (generation !== this.activityGeneration) return;
+    if (generation !== this.activityGeneration) {
+      this.recordIdleEvent('workspace_idle_cancelled', { stage: 'reset-to-blank' });
+      return;
+    }
     const extraTabIds = tabIds.filter((tabId) => tabId !== keepTabId);
     if (extraTabIds.length > 0) {
       let closeMessage;
@@ -391,6 +419,10 @@ export class BrowserWorkspaceRouter {
         throw new Error('close-extra-tabs: upstream tool returned an error.');
       }
     }
+    if (generation !== this.activityGeneration) {
+      this.recordIdleEvent('workspace_idle_cancelled', { stage: 'close-extra-tabs' });
+      return;
+    }
     if (this.hwnd && this.windowMarker) {
       let hidden;
       try {
@@ -401,9 +433,13 @@ export class BrowserWorkspaceRouter {
       }
       this.updateWindowIdentity(hidden);
     }
-    this.lastActivityAt = this.clock();
-    this.activityGeneration += 1;
+    this.explicitlyVisible = false;
+    if (generation === this.activityGeneration) {
+      this.lastActivityAt = this.clock();
+      this.activityGeneration += 1;
+    }
     this.remember(targetWindowId, keepTabId, this.hwnd, false);
+    this.recordIdleEvent('workspace_idle_completed');
     this.logger?.log?.(`BMG workspace reset to one hidden about:blank tab after idle timeout.`);
   }
 

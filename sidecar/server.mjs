@@ -73,7 +73,7 @@ const WORKSPACE_LOCAL_TOOLS = [
   {
     name: 'bmg_show_workspace',
     description:
-      'Show the ownership-verified BMG Edge workspace on desktop and taskbar, retaining visibility until an explicit bmg_hide_workspace. SHOW is distinct from FOREGROUND and MAXIMIZE. Default activate=false: do not steal focus or resize. For a user request about foreground or maximization, first call bmg_workspace_status. If hidden, tell the user and ask before revealing it; do NOT automatically show it. If already visible, activate=true can request foreground but cannot maximize. For temporary login, QR scanning or manual interaction, keep the window shown until the user finishes, then call bmg_hide_workspace immediately and continue background work. If the user explicitly requests show, do not automatically hide it during later page reads.',
+      'Show the ownership-verified BMG Edge workspace on desktop and taskbar, retaining visibility until an explicit bmg_hide_workspace or the configured idle cleanup. SHOW is distinct from FOREGROUND and MAXIMIZE. Default activate=false: do not steal focus or resize. For a user request about foreground or maximization, first call bmg_workspace_status. If hidden, tell the user and ask before revealing it; do NOT automatically show it. If already visible, activate=true can request foreground but cannot maximize. For temporary login, QR scanning or manual interaction, keep the window shown until the user finishes, then call bmg_hide_workspace immediately and continue background work. If the user explicitly requests show, do not automatically hide it during later page reads.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -104,7 +104,7 @@ const WORKSPACE_ADDITIONAL_TOOLS = [
 ];
 const WORKSPACE_LOCAL_TOOL_NAMES = new Set(WORKSPACE_LOCAL_TOOLS.map((tool) => tool.name));
 const WORKSPACE_INTERACTION_GUIDANCE =
-  'For QR login and other manual browser verification, show BMG only if the user must interact with the real window. Keep it visible throughout that manual step, then call bmg_hide_workspace immediately once the user confirms completion or login success is confirmed, and continue the original task in the background. Do not hide while waiting for the user. When a CAPTCHA screenshot alone suffices, leave the window hidden. A user explicitly asking to show the window is different: keep it visible until told to hide. For foreground or maximize requests first call bmg_workspace_status; if hidden, ask before showing. Foreground activation does not maximize.';
+  'For QR login and other manual browser verification, show BMG only if the user must interact with the real window. Keep it visible throughout that manual step, then call bmg_hide_workspace immediately once the user confirms completion or login success is confirmed, and continue the original task in the background. Do not hide while waiting for the user. When a CAPTCHA screenshot alone suffices, leave the window hidden. A user explicitly asking to show the window is different: keep it visible until told to hide or the configured idle cleanup runs. For foreground or maximize requests first call bmg_workspace_status; if hidden, ask before showing. Foreground activation does not maximize.';
 const READ_PAGE_LOGIN_GUIDANCE =
   '遇到登录页面时优先使用验证码登录。图形验证码通过 BMG 截图保存图片（savePng=true、storeBase64=false），由 CCM 发布给用户识别；短信验证码先向用户获取手机号，由模型填写并点击发送，再向用户索取收到的验证码并填写登录。模型自行完成其余可执行的操作，登录后继续原任务。';
 
@@ -1664,6 +1664,7 @@ export function createBmgServer(options = {}) {
     idleTimeoutMs: config.workspaceIdleTimeoutSeconds * 1000,
     logger,
     onRecoveryEvent: (event, details) => runtime.diagnostics.record(event, details),
+    onIdleEvent: (event, details) => runtime.diagnostics.record(event, details),
     onWindowTransition: (event) => fs.appendFileSync(
       path.join(config.logDir, 'bmg-window-transitions.jsonl'),
       JSON.stringify(event) + '\n',
