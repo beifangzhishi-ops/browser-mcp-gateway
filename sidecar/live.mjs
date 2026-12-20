@@ -48,9 +48,17 @@ export async function videoSignal(runtime, session, op, offer) {
   const key = readFileSync(path.join(runtime.config.rootDir, 'extension', 'bmg-video.key'), 'utf8');
   check(/^[0-9a-f]{64}$/.test(key), 503);
   const signature = createHmac('sha256', key).update(payload).digest('base64');
-  const result = unpack((await runtime.upstreamSession.callTool('bmg_video_signal', { payload, signature })).result);
-  check(result.success === true, 502);
-  return result;
+  let stage = 'dispatch';
+  try {
+    const reply = await runtime.upstreamSession.callTool('bmg_video_signal', { payload, signature });
+    stage = reply.result?.isError ? 'bridge' : 'extension';
+    const result = unpack(reply.result);
+    check(result.success === true, 502);
+    return result;
+  } catch (error) {
+    runtime.diagnostics?.record('live_video_failed', { op, stage });
+    throw error;
+  }
 }
 
 export class LiveView {
@@ -256,6 +264,11 @@ export class LiveView {
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(data));
     } catch (error) {
+      if (!error.status || error.status >= 500) {
+        this.runtime.diagnostics?.record('live_action_failed', {
+          code: error.code || error.name, location: error.stack?.match(/live\.mjs:\d+/)?.[0],
+        });
+      }
       res.writeHead(error.status || 502);
       res.end();
     }
