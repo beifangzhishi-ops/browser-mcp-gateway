@@ -15,6 +15,8 @@ main{grid-template: minmax(0,1fr) / minmax(0,1fr)}body.control img{touch-action:
 input{flex:1;min-width:0;background:#101419;font-size:16px}section{overflow:auto;padding-bottom:0}
 footer{padding-bottom:max(10px,env(safe-area-inset-bottom))}aside{padding:9px;text-align:center;color:#b3c2cf;font-size:12px}
 [hidden]{display:none!important}button[aria-pressed=true]{border-color:#76e4cb;color:#76e4cb}
+.touch{position:fixed;pointer-events:none;border:2px solid #1bba9b;box-shadow:0 0 0 2px white;border-radius:50%;width:22px;height:22px;animation:tap .45s ease-out forwards}
+@keyframes tap{from{transform:translate(-50%,-50%) scale(.5)}to{transform:translate(-50%,-50%) scale(1.6);opacity:0}}
 header{padding-top:max(8px,env(safe-area-inset-top))}
 @media(max-width:720px),(max-height:500px){
   header,section,footer{gap:6px;padding:6px 8px}

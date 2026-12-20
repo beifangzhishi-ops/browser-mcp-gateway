@@ -78,7 +78,25 @@ function stop(message) {
 }
 async function refresh(op = 'frame') {
   const start = performance.now();
-  const result = await request(op, { viewport: viewport() });
+  let result = await request(op, { viewport: viewport() });
+  if (op === 'take' && result?.manual && !ended) {
+    statusLine.textContent = '同步画面…';
+    // A hidden Edge tab applies new layout metrics asynchronously after resizing.
+    // Do not enable gestures on an intermediate frame from the previous layout.
+    for (let i = 0; i < 4; i++) {
+      const next = await request('frame', { viewport: viewport() });
+      if (ended) return;
+      if (!next?.manual || next.frame === result.frame) {
+        result = next;
+        break;
+      }
+      result = next;
+      if (i === 3) {
+        await request('release');
+        result = null;
+      }
+    }
+  }
   if (ended) return;
   if (result) {
     if (screenImage.src !== result.image) {
@@ -90,7 +108,7 @@ async function refresh(op = 'frame') {
     }
     screenImage.hidden = false;
     frame = result.frame;
-    if (manual !== result.manual || toggle.disabled) setMode(result.manual);
+    if (manual !== result.manual) setMode(result.manual);
     statusLine.textContent = manual ? '已接管' : '实时预览';
     toggle.disabled = false;
   } else {
@@ -100,6 +118,7 @@ async function refresh(op = 'frame') {
 }
 toggle.onclick = () => {
   toggle.disabled = true;
+  statusLine.textContent = manual ? '交还中…' : '接管中…';
   queue(async () => {
     if (manual) {
       await request('release');
@@ -128,8 +147,29 @@ function input(args, version = frame) {
   pendingScroll = args.action === 'scroll' ? { args, version } : null;
   queue(async () => {
     if (pendingScroll?.args === args) pendingScroll = null;
-    if (!manual || version !== frame) return;
-    if (!await request('input', { ...args, frame: version })) throw new Error('Busy');
+    if (!manual) return;
+    if (version !== frame) {
+      hint.textContent = '页面已变化，请确认位置后重新操作';
+      return;
+    }
+    statusLine.textContent = '操作中…';
+    try {
+      if (!await request('input', { ...args, frame: version })) throw new Error('Busy');
+    } catch {
+      // The browser may already have applied the input. Drop queued actions and
+      // return to read-only viewing until the user has checked the result.
+      if (ended) return;
+      jobs.length = 0;
+      pendingScroll = null;
+      setMode(false);
+      toggle.disabled = true;
+      await request('release');
+      hint.textContent = '操作结果未确认，已暂停接管，请核对页面';
+      nextFrame = performance.now();
+      return;
+    }
+    if (ended) return;
+    statusLine.textContent = '已发送';
     await refresh();
   });
 }
@@ -159,6 +199,12 @@ screenImage.onpointerup = e => {
   gesture = null;
   const dx = g.x - e.clientX, dy = g.y - e.clientY;
   if (Math.hypot(dx, dy) < 6) {
+    const dot = document.createElement('i');
+    dot.className = 'touch';
+    dot.style.left = e.clientX + 'px';
+    dot.style.top = e.clientY + 'px';
+    document.body.append(dot);
+    setTimeout(() => dot.remove(), 450);
     input({ action: e.button === 2 ? 'right_click' : 'left_click', ...position(e) }, g.frame);
   } else if (dragging) {
     input({ action: 'left_click_drag', start: g.start, ...position(e) }, g.frame);

@@ -47,6 +47,7 @@ test('manual lease excludes automation, pins background input and releases on ti
   assert.equal(ran, false);
   await live.operate({ op: 'input', action: 'type', text: '中文', tabId: 42, background: false, frame }, id);
   assert.deepEqual(calls.at(-1).args, { tabId: 5, windowId: 4, background: true, action: 'type', text: '中文' });
+  assert.equal((await live.operate({ op: 'frame' }, id)).frame, frame);
   advance(15001);
   await run();
   assert.equal(ran, true);
@@ -118,4 +119,23 @@ test('phone viewport rejects invalid dimensions before executing any helper and 
   workspace.visible = true;
   await live.viewport.fit(workspace, { width: 384, height: 700 }, assert.fail);
   assert.equal(live.viewport.worker, undefined);
+});
+
+test('pending hidden input gets a paint without dispatching the action twice', async () => {
+  const { live, calls } = fixture();
+  const { id } = await live.operate({ op: 'connect' }, live.issue());
+  const { frame } = await live.operate({ op: 'take' }, id);
+  const upstream = live.runtime.upstreamSession;
+  const original = upstream.callTool;
+  let acknowledge;
+  upstream.callTool = async (name, args) => {
+    const result = await original(name, args);
+    if (name === 'chrome_computer') await new Promise(resolve => { acknowledge = resolve; });
+    if (name === 'chrome_screenshot') acknowledge();
+    return result;
+  };
+  await live.operate({ op: 'input', action: 'left_click', x: 0.5, y: 0.5, frame }, id);
+  assert.equal(calls.filter(c => c.name === 'chrome_computer').length, 1);
+  assert.equal(calls.at(-1).name, 'chrome_screenshot');
+  assert.equal(calls.at(-1).args.background, true);
 });

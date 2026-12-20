@@ -25,9 +25,9 @@ test('live UI subtracts capture time and prioritizes merged wheels before the ne
     async fetch(path, { body }) {
       const request = JSON.parse(body);
       requests.push(request);
-      if (request.op === 'frame' && requests.length === 4) await new Promise(resolve => { resume = resolve; });
+      if (request.op === 'frame' && requests.length === 6) await new Promise(resolve => { resume = resolve; });
       time += 90;
-      return { ok: true, json: async () => ({ id: 'test', manual: requests.length >= 3, image: 'frame', frame: 'v1' }) };
+      return { ok: true, json: async () => ({ id: 'test', manual: requests.length >= 3, image: 'frame', frame: requests.length < 4 ? 'v1' : 'v2' }) };
     },
   };
   vm.runInNewContext(readFileSync(new URL('../sidecar/live.js', import.meta.url), 'utf8'), context);
@@ -40,9 +40,10 @@ test('live UI subtracts capture time and prioritizes merged wheels before the ne
   const wheel = { preventDefault() {}, clientX: 40, clientY: 100, deltaX: 0, deltaY: 60 };
   for (let i = 0; i < 6; i++) find('img').onwheel(wheel);
   find('img').onwheel({ ...wheel, deltaY: -60 });
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 6);
   resume();
   await inFlight;
-  assert.deepEqual(requests.slice(4).map(r => r.op), ['input', 'frame', 'input', 'frame']);
+  assert.deepEqual(requests.slice(6).map(r => r.op), ['input', 'frame', 'input', 'frame']);
+  assert.equal(requests[6].frame, 'v2');
   assert.deepEqual(requests.filter(r => r.op === 'input').map(r => [r.direction, r.amount]), [['down', 6], ['up', 1]]);
 });

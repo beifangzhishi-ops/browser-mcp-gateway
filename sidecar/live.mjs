@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { LiveViewport } from './live-viewport.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const page = readFileSync(new URL('./live.html', import.meta.url));
 const script = readFileSync(new URL('./live.js', import.meta.url));
@@ -39,6 +40,24 @@ function unpack(result) {
   const data = JSON.parse(result.content[0].text);
   check(data && data.success !== false && !data.isError, 502);
   return data.data?.content ? unpack(data.data) : data;
+}
+
+// A hidden renderer may defer input acknowledgement until it produces a frame.
+// Request a paint while the original command is pending. Never resend input.
+async function dispatchInput(call, target, input) {
+  const action = call('chrome_computer', { ...target, ...input });
+  let settled = false;
+  const done = action.then(() => { settled = true; }, () => { settled = true; });
+  for (let i = 0; i < 12; i++) {
+    await Promise.race([done, delay(i ? 100 : 60)]);
+    if (settled) break;
+    try {
+      await call('chrome_screenshot', { ...target, fullPage: false, savePng: false, storeBase64: true });
+    } catch {
+      break;
+    }
+  }
+  return action;
 }
 
 export class LiveView {
@@ -137,7 +156,20 @@ export class LiveView {
     const call = async (name, args) => {
       check(workspace.validated && workspace.tabId === tabId && workspace.windowId === windowId &&
         tabId && windowId && workspace.hwnd && workspace.windowMarker && !workspace.idleCleanup, 409);
-      return unpack((await upstreamSession.callTool(name, args)).result);
+      const start = this.now();
+      let ok = false;
+      try {
+        const data = unpack((await upstreamSession.callTool(name, args)).result);
+        ok = true;
+        return data;
+      } finally {
+        const duration = this.now() - start;
+        if (!ok || duration >= 1000 || name === 'chrome_computer') {
+          this.runtime.diagnostics?.record('live_tool_result', {
+            tool: name, duration_ms: duration, outcome: ok ? 'ok' : 'error',
+          });
+        }
+      }
     };
     const { windows } = await call('get_windows_and_tabs', {});
     const tab = windows.find(w => w.windowId === windowId)?.tabs.find(t => t.tabId === tabId);
@@ -168,7 +200,7 @@ export class LiveView {
         check(session === this.session && this.controlling && session.frame === stamp && body.frame === session.version, 412);
         const input = computerInput(body, ...size);
         session.frame = null;
-        const result = await call('chrome_computer', { ...target, ...input });
+        const result = await dispatchInput(call, target, input);
         check(result.success === true, 502);
         workspace.markActivity();
         return {};
@@ -180,7 +212,10 @@ export class LiveView {
     });
     check(['image/png', 'image/jpeg', 'image/webp'].includes(mimeType) && base64Data, 502);
     check(session === this.session, 403);
-    if (session.frame !== stamp) session.version = token();
+    // Consuming an input invalidates that frame, not the document or its geometry.
+    // Keep queued gestures valid only across confirmed frames of the same page.
+    if (session.document !== stamp || body.op === 'take') session.version = token();
+    session.document = stamp;
     session.frame = stamp;
     if (manual && this.controlling && (body.op === 'take' || this.now() - session.lastActivity >= 5000)) {
       session.lastActivity = this.now();
