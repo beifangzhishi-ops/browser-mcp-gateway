@@ -143,6 +143,11 @@ export class LiveView {
     const tab = windows.find(w => w.windowId === windowId)?.tabs.find(t => t.tabId === tabId);
     check(tab, 412);
     if (body.op !== 'input') {
+      // Inactive Edge tabs can retain their old renderer size after the HWND changes.
+      if (body.viewport && workspace.visible === false && tab.active === false) {
+        const selected = await call('chrome_switch_tab', target);
+        check(selected.success === true && selected.tabId === tabId && selected.windowId === windowId, 412);
+      }
       await this.viewport.fit(workspace, body.viewport, async () => {
         const metrics = await call('chrome_javascript', {
           ...target, code: 'return [window.innerWidth,window.innerHeight,window.devicePixelRatio];',

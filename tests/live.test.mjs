@@ -92,6 +92,23 @@ test('phone layout fits the hidden window and restores before automation and on 
   assert.deepEqual(changes, [viewport, 'restored', 'automation', viewport, 'restored']);
 });
 
+test('phone layout selects the managed tab inside a hidden window without focusing Edge', async () => {
+  const { live, workspace, calls, tab, data } = fixture();
+  workspace.visible = false;
+  tab.active = false;
+  data.chrome_switch_tab = { success: true, tabId: 5, windowId: 4 };
+  const { id } = await live.operate({ op: 'connect' }, live.issue());
+  const frame = { op: 'frame', viewport: { width: 384, height: 695 } };
+  await live.operate(frame, id);
+  assert.deepEqual(calls[1], { name: 'chrome_switch_tab', args: { tabId: 5, windowId: 4, background: true } });
+  workspace.visible = true;
+  await live.operate(frame, id);
+  assert.equal(calls.filter(c => c.name === 'chrome_switch_tab').length, 1);
+  workspace.visible = false;
+  data.chrome_switch_tab.windowId = 8;
+  await assert.rejects(live.operate(frame, id), { status: 412 });
+});
+
 test('phone viewport rejects invalid dimensions before executing any helper and skips visible windows', async () => {
   const { live, workspace } = fixture();
   Object.assign(workspace, { processId: 42, processStartTimeUtc: 'example' });
