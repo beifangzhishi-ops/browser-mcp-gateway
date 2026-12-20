@@ -75,3 +75,30 @@ test('coordinates use CSS pixels and client cannot inject actions or key chords'
     assert.throws(() => computerInput(input, 800, 600));
   }
 });
+
+test('phone layout fits the hidden window and restores before automation and on close', async () => {
+  const { live } = fixture();
+  const changes = [];
+  live.viewport = {
+    async fit(workspace, size) { changes.push(size); },
+    async restore() { changes.push('restored'); },
+  };
+  const { id } = await live.operate({ op: 'connect' }, live.issue());
+  const viewport = { width: 384, height: 680 };
+  await live.operate({ op: 'frame', viewport }, id);
+  await live.automate({}, () => changes.push('automation'));
+  await live.operate({ op: 'frame', viewport }, id);
+  await live.operate({ op: 'close' }, id);
+  assert.deepEqual(changes, [viewport, 'restored', 'automation', viewport, 'restored']);
+});
+
+test('phone viewport rejects invalid dimensions before executing any helper and skips visible windows', async () => {
+  const { live, workspace } = fixture();
+  Object.assign(workspace, { processId: 42, processStartTimeUtc: 'example' });
+  for (const size of [{ width: 0, height: 700 }, { width: 384, height: 99999 }, { width: '384', height: 700 }]) {
+    await assert.rejects(live.viewport.fit(workspace, size, assert.fail), /Invalid viewport/);
+  }
+  workspace.visible = true;
+  await live.viewport.fit(workspace, { width: 384, height: 700 }, assert.fail);
+  assert.equal(live.viewport.worker, undefined);
+});

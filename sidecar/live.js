@@ -1,6 +1,20 @@
 const find = selector => document.querySelector(selector);
 const toggle = find('#toggle'), field = find('input'), screenImage = find('img');
 const statusLine = find('#status'), hint = find('#hint'), drag = find('#drag');
+const fit = find('#fit'), stage = find('main');
+let adaptive = true;
+function viewport() {
+  const width = stage.clientWidth, height = stage.clientHeight;
+  fit.hidden = width > 720 && (width > 1024 || height > 500);
+  if (!adaptive || fit.hidden || !width || !height) return undefined;
+  return { width: Math.max(320, width), height: Math.min(1600, Math.max(240, height)) };
+}
+fit.onclick = () => {
+  adaptive = !adaptive;
+  fit.textContent = adaptive ? '整页' : '适配';
+  gesture = null;
+  queue(() => refresh());
+};
 let credential = location.hash.slice(1);
 history.replaceState(null, '', '/live');
 let manual = false, ended = false, frame, timer, gesture, dragging = false;
@@ -46,7 +60,7 @@ function stop(message) {
 }
 async function refresh(op = 'frame') {
   clearTimeout(timer);
-  const result = await request(op);
+  const result = await request(op, { viewport: viewport() });
   if (ended) return;
   if (result) {
     const image = new Image();
@@ -87,11 +101,15 @@ drag.onclick = () => {
 };
 function position(e) {
   const r = screenImage.getBoundingClientRect();
+  const scale = Math.min(r.width / screenImage.naturalWidth, r.height / screenImage.naturalHeight);
+  const width = screenImage.naturalWidth * scale, height = screenImage.naturalHeight * scale;
   const clamp = v => Math.min(1, Math.max(0, v));
-  return { x: clamp((e.clientX - r.left) / r.width), y: clamp((e.clientY - r.top) / r.height) };
+  const x = (e.clientX - r.left - (r.width - width) / 2) / width;
+  const y = (e.clientY - r.top - (r.height - height) / 2) / height;
+  return { x: clamp(x), y: clamp(y), outside: x < 0 || x > 1 || y < 0 || y > 1 };
 }
 screenImage.onpointerdown = e => {
-  if (!manual || !e.isPrimary) return;
+  if (!manual || !e.isPrimary || position(e).outside) return;
   screenImage.setPointerCapture(e.pointerId);
   gesture = { start: position(e), x: e.clientX, y: e.clientY, frame, id: e.pointerId };
 };

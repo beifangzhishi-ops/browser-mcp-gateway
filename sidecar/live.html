@@ -15,8 +15,21 @@ main{grid-template: minmax(0,1fr) / minmax(0,1fr)}body.control img{touch-action:
 input{flex:1;min-width:0;background:#101419;font-size:16px}section{overflow:auto;padding-bottom:0}
 footer{padding-bottom:max(10px,env(safe-area-inset-bottom))}aside{padding:9px;text-align:center;color:#b3c2cf;font-size:12px}
 [hidden]{display:none!important}button[aria-pressed=true]{border-color:#76e4cb;color:#76e4cb}
+header{padding-top:max(8px,env(safe-area-inset-top))}
+@media(max-width:720px),(max-height:500px){
+  header,section,footer{gap:6px;padding:6px 8px}
+  header{padding-top:max(6px,env(safe-area-inset-top))}
+  button{padding:0 10px;min-height:38px}
+  aside{padding:5px;font-size:11px}
+  section{padding-bottom:0;scrollbar-width:none}
+  footer{padding-bottom:max(6px,env(safe-area-inset-bottom))}
+  img{width:100%;height:auto;object-fit:contain}
+  main{display:flex;align-items:center;justify-content:center}
+}
+@media(max-width:360px){b{display:none}}
+@media(max-height:500px){aside{display:none}#controls{display:flex}section,footer{flex:1;min-width:0}}
 </style>
-<header><b>BMG</b><small id="status" role="status">正在连接…</small><button id="toggle" disabled>接管</button><button id="close">结束</button></header>
+<header><b>BMG</b><small id="status" role="status">正在连接…</small><button id="fit" hidden>整页</button><button id="toggle" disabled>接管</button><button id="close">结束</button></header>
 <main><img alt="工作区画面" draggable="false" hidden></main>
 <aside id="hint">预览模式 · 接管后可操作页面</aside>
 <div id="controls" hidden>

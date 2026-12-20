@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { LiveViewport } from './live-viewport.mjs';
 
 const page = readFileSync(new URL('./live.html', import.meta.url));
 const script = readFileSync(new URL('./live.js', import.meta.url));
@@ -45,6 +46,15 @@ export class LiveView {
     this.runtime = runtime;
     this.now = now;
     this.automations = 0;
+    this.viewport = new LiveViewport();
+  }
+
+  async restoreViewport() {
+    clearTimeout(this.restoreTimer);
+    if (!this.restoring) {
+      this.restoring = this.viewport.restore().finally(() => { this.restoring = null; });
+    }
+    return this.restoring;
   }
 
   issue() {
@@ -66,6 +76,7 @@ export class LiveView {
     this.automations++;
     try {
       await this.pending;
+      await this.restoreViewport();
       return await operation();
     } finally {
       this.automations--;
@@ -76,7 +87,7 @@ export class LiveView {
     const now = this.now();
     if (body.op === 'connect') {
       check(this.ticket && bearer === this.ticket && now < this.deadline, 403);
-      check(!this.pending && !this.controlling, 409);
+      check(!this.pending && !this.controlling && !this.restoring, 409);
       this.ticket = null;
       this.session = { id: token(), expires: now + 1800000, lease: 0 };
       return { id: this.session.id };
@@ -86,13 +97,18 @@ export class LiveView {
     if (body.op === 'release' || body.op === 'close') {
       session.lease = 0;
       session.frame = null;
-      if (body.op === 'close') this.session = null;
+      if (body.op === 'close') {
+        this.session = null;
+        await this.pending;
+        if (!this.session) await this.restoreViewport();
+      }
       return {};
     }
-    check(!this.automations && !this.pending, 409);
+    check(!this.automations && !this.pending && !this.restoring, 409);
     check(['take', 'frame', 'input'].includes(body.op));
     if (body.op === 'take' || this.controlling) session.lease = now + 15000;
     this.inputPending = body.op === 'input';
+    clearTimeout(this.restoreTimer);
     const work = this.dispatch(body, session);
     this.pending = work.catch(() => {});
     try {
@@ -100,10 +116,17 @@ export class LiveView {
     } catch (error) {
       session.lease = 0;
       session.frame = null;
+      await this.restoreViewport();
       throw error;
     } finally {
       this.pending = null;
       this.inputPending = false;
+      if (this.viewport.worker) {
+        this.restoreTimer = setTimeout(() => {
+          this.restoreViewport().catch(() => this.runtime.logger?.error?.('Live viewport restore failed.'));
+        }, 15000);
+        this.restoreTimer.unref();
+      }
     }
   }
 
@@ -119,6 +142,14 @@ export class LiveView {
     const { windows } = await call('get_windows_and_tabs', {});
     const tab = windows.find(w => w.windowId === windowId)?.tabs.find(t => t.tabId === tabId);
     check(tab, 412);
+    if (body.op !== 'input') {
+      await this.viewport.fit(workspace, body.viewport, async () => {
+        const metrics = await call('chrome_javascript', {
+          ...target, code: 'return [window.innerWidth,window.innerHeight,window.devicePixelRatio];',
+        });
+        return JSON.parse(metrics.result);
+      });
+    }
     const manual = this.controlling;
     let stamp;
     if (manual) {
