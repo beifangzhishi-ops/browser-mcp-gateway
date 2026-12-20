@@ -813,6 +813,7 @@ export class BrowserWorkspaceRouter {
     if (!this.enabled || payload?.method !== 'tools/call') return payload;
     const name = payload.params?.name;
     if (typeof name !== 'string') return payload;
+    if (name === 'bmg_video_signal') throw new Error('Video signaling is reserved for the local viewer.');
     // Public tab closing must never retire the managed workspace anchor tab.
     // Internal idle cleanup closes only extra tabs through callTool directly.
     if (name === 'chrome_close_tabs') {

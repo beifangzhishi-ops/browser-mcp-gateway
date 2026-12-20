@@ -1750,6 +1750,7 @@ export function listenBmgServer(runtime, port = runtime.config.port, host = runt
 
 export async function closeBmgServer(runtime) {
   await runtime.diagnostics.stop();
+  await runtime.live?.closeSession();
   await runtime.workspace?.close?.();
   await runtime.upstreamSession.close();
   if (!runtime.server.listening) {

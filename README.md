@@ -13,7 +13,9 @@ This repository wraps the upstream project, adds Microsoft Edge Native Messaging
 
 页面默认预览 BMG 当前工作标签页。点击「接管」后，轻点执行点击，滑动滚动页面，开启「拖动」后滑动执行拖拽。先点网页输入框，再在底部输入中文或其他文字并点「发送文字」。回车、退格等按键由工具栏发送。点击「交还」继续预览，点击「结束」关闭会话。接管期间自动化调用返回 HTTP 409，最后一次接管请求后 15 秒释放控制权。
 
-Sidecar 通过本机 HTTP 长连接按需获取后台截图，取帧与解码耗时计入刷新周期。控制页优先处理输入，合并同一位置连续同向的滚轮操作。控制页以图像显示区域计算触点比例，Sidecar 按页面 CSS 视口换算坐标并复核工作标签页。连接入口仅绑定 127.0.0.1，手机通过 T3 面板操作。
+Edge 扩展通过 tabCapture 采集工作标签页，同一窗口内的扩展后台标签页通过 WebRTC 将视频送到 T3 控制页，采集上限为 30 FPS。视频关闭音频，双方使用本机直连。Sidecar 签名绑定工作窗口和标签页的信令，接收操作并复核网页和视口。停止预览或连续 15 秒未收到续期时，扩展关闭视频轨道和传输标签页。
+
+首次启用视频时，保存并退出所有 Edge 窗口，运行 scripts/setup.ps1 -ExtensionOnly 更新扩展，再通过 scripts/stop.ps1 和 scripts/start.ps1 -EnsureWorkspace 启动服务。Edge 首个进程由 scripts/ensure-edge.ps1 启动，自动采集授权指定扩展 hbdgbgagpkpjffpklnamcljpakneikee。扩展在 Edge 的扩展管理页保持启用。
 
 ## ChatGPT plugin icon
 

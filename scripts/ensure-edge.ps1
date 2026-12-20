@@ -100,7 +100,7 @@ $bootstrapUrl = "http://127.0.0.1:$Port/workspace-bootstrap?nonce=$nonce"
 } | ConvertTo-Json | Set-Content -LiteralPath $BootstrapStateFile -Encoding UTF8
 
 try {
-    Start-Process -FilePath $edge -ArgumentList @("--no-first-run", "--new-window", $bootstrapUrl) -WindowStyle Hidden | Out-Null
+    Start-Process -FilePath $edge -ArgumentList @("--no-first-run", "--allowlisted-extension-id=hbdgbgagpkpjffpklnamcljpakneikee", "--new-window", $bootstrapUrl) -WindowStyle Hidden | Out-Null
     Write-Output "BMG bootstrap action=create"
 }
 catch {

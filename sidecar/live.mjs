@@ -1,7 +1,7 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { LiveViewport } from './live-viewport.mjs';
-import { setTimeout as delay } from 'node:timers/promises';
+import path from 'node:path';
 
 const page = readFileSync(new URL('./live.html', import.meta.url));
 const script = readFileSync(new URL('./live.js', import.meta.url));
@@ -42,22 +42,15 @@ function unpack(result) {
   return data.data?.content ? unpack(data.data) : data;
 }
 
-// A hidden renderer may defer input acknowledgement until it produces a frame.
-// Request a paint while the original command is pending. Never resend input.
-async function dispatchInput(call, target, input) {
-  const action = call('chrome_computer', { ...target, ...input });
-  let settled = false;
-  const done = action.then(() => { settled = true; }, () => { settled = true; });
-  for (let i = 0; i < 12; i++) {
-    await Promise.race([done, delay(i ? 100 : 60)]);
-    if (settled) break;
-    try {
-      await call('chrome_screenshot', { ...target, fullPage: false, savePng: false, storeBase64: true });
-    } catch {
-      break;
-    }
-  }
-  return action;
+export async function videoSignal(runtime, session, op, offer) {
+  const { channel, tabId, windowId } = session;
+  const payload = JSON.stringify({ channel, tabId, windowId, op, offer, nonce: token(), expires: Date.now() + 10000 });
+  const key = readFileSync(path.join(runtime.config.rootDir, 'extension', 'bmg-video.key'), 'utf8');
+  check(/^[0-9a-f]{64}$/.test(key), 503);
+  const signature = createHmac('sha256', key).update(payload).digest('base64');
+  const result = unpack((await runtime.upstreamSession.callTool('bmg_video_signal', { payload, signature })).result);
+  check(result.success === true, 502);
+  return result;
 }
 
 export class LiveView {
@@ -66,6 +59,16 @@ export class LiveView {
     this.now = now;
     this.automations = 0;
     this.viewport = new LiveViewport();
+    this.signal = videoSignal;
+  }
+
+  async closeSession(session = this.session) {
+    if (!session) return;
+    if (session === this.session) this.session = null;
+    session.lease = 0;
+    await this.pending;
+    if (session.started) await this.signal(this.runtime, session, 'stop').catch(() => {});
+    if (!this.session) await this.restoreViewport();
   }
 
   async restoreViewport() {
@@ -108,7 +111,9 @@ export class LiveView {
       check(this.ticket && bearer === this.ticket && now < this.deadline, 403);
       check(!this.pending && !this.controlling && !this.restoring, 409);
       this.ticket = null;
-      this.session = { id: token(), expires: now + 1800000, lease: 0 };
+      if (this.session) await this.closeSession();
+      const { tabId, windowId } = this.runtime.workspace;
+      this.session = { id: token(), tabId, windowId, channel: token(), expires: now + 1800000, lease: 0 };
       return { id: this.session.id };
     }
     const session = this.session;
@@ -116,15 +121,14 @@ export class LiveView {
     if (body.op === 'release' || body.op === 'close') {
       session.lease = 0;
       session.frame = null;
-      if (body.op === 'close') {
-        this.session = null;
-        await this.pending;
-        if (!this.session) await this.restoreViewport();
-      }
+      if (body.op === 'close') await this.closeSession(session);
       return {};
     }
     check(!this.automations && !this.pending && !this.restoring, 409);
-    check(['take', 'frame', 'input'].includes(body.op));
+    check(['start', 'take', 'sync', 'input'].includes(body.op));
+    if (body.op === 'start') {
+      check(!session.started && typeof body.offer === 'string' && body.offer.startsWith('v=0') && body.offer.length < 65536);
+    } else check(session.started, 412);
     if (body.op === 'take' || this.controlling) session.lease = now + 15000;
     this.inputPending = body.op === 'input';
     clearTimeout(this.restoreTimer);
@@ -152,6 +156,7 @@ export class LiveView {
   async dispatch(body, session) {
     const { workspace, upstreamSession } = this.runtime;
     const { tabId, windowId } = workspace;
+    check(session.tabId === tabId && session.windowId === windowId, 412);
     const target = { tabId, windowId, background: true };
     const call = async (name, args) => {
       check(workspace.validated && workspace.tabId === tabId && workspace.windowId === windowId &&
@@ -188,30 +193,38 @@ export class LiveView {
       });
     }
     const manual = this.controlling;
-    let stamp;
-    if (manual) {
+    let stamp, size;
+    if (manual || body.op !== 'input') {
       const metrics = await call('chrome_javascript', {
         ...target, code: 'return [window.innerWidth,window.innerHeight,performance.timeOrigin / 1000];',
       });
-      const size = JSON.parse(metrics.result);
+      size = JSON.parse(metrics.result);
       check(Array.isArray(size) && size.length === 3 && size.every(n => Number.isFinite(n) && n > 0), 502);
-      stamp = JSON.stringify([tabId, windowId, tab.url, size]);
+      if (manual) stamp = JSON.stringify([tabId, windowId, tab.url, size]);
       if (body.op === 'input') {
         check(session === this.session && this.controlling && session.frame === stamp && body.frame === session.version, 412);
         const input = computerInput(body, ...size);
         session.frame = null;
-        const result = await dispatchInput(call, target, input);
+        const result = await call('chrome_computer', { ...target, ...input });
         check(result.success === true, 502);
         workspace.markActivity();
         return {};
       }
     }
     check(body.op !== 'input', 403);
-    const { base64Data, mimeType } = await call('chrome_screenshot', {
-      ...target, fullPage: false, savePng: false, storeBase64: true,
-    });
-    check(['image/png', 'image/jpeg', 'image/webp'].includes(mimeType) && base64Data, 502);
-    check(session === this.session, 403);
+    let answer;
+    if (body.op === 'start') {
+      const result = await this.signal(this.runtime, session, 'start', body.offer);
+      session.started = true;
+      answer = result.answer;
+      check(typeof answer === 'string' && answer.startsWith('v=0'), 502);
+      session.renewed = this.now();
+    } else if (this.now() - session.renewed >= 3000) {
+      await this.signal(this.runtime, session, 'keep');
+      session.renewed = this.now();
+    }
+    // Closing during a pending layout sync invalidates its response.
+    if (session !== this.session) return {};
     // Consuming an input invalidates that frame, not the document or its geometry.
     // Keep queued gestures valid only across confirmed frames of the same page.
     if (session.document !== stamp || body.op === 'take') session.version = token();
@@ -221,7 +234,7 @@ export class LiveView {
       session.lastActivity = this.now();
       workspace.markActivity();
     }
-    return { manual: manual && this.controlling, frame: session.version, image: 'data:' + mimeType + ';base64,' + base64Data };
+    return { manual: manual && this.controlling, frame: session.version, width: size[0], height: size[1], answer };
   }
 
   async serve(req, res, path, readJson) {
@@ -229,7 +242,7 @@ export class LiveView {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     try {
       check(req.socket.remoteAddress === '127.0.0.1' && req.headers.host === host, 403);
       if (req.method === 'GET' && ['/live', '/live.js'].includes(path)) {

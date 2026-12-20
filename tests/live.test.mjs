@@ -9,7 +9,6 @@ function fixture() {
   const tab = { tabId: 5, url: 'https://example.org/' };
   const data = {
     get_windows_and_tabs: { windows: [{ windowId: 4, tabs: [tab] }] },
-    chrome_screenshot: { mimeType: 'image/png', base64Data: 'YWJj' },
     chrome_javascript: { result: '[1280,720,123]' },
     chrome_computer: { success: true },
   };
@@ -19,7 +18,12 @@ function fixture() {
     return { result: wrap({ data: wrap(data[name]) }) };
   } };
   const live = new LiveView({ workspace, upstreamSession }, () => time);
-  return { live, calls, tab, data, workspace, advance: ms => { time += ms; } };
+  const signals = [];
+  live.signal = async (_, session, op) => {
+    signals.push(op);
+    return { success: true, answer: 'v=0' };
+  };
+  return { live, calls, tab, data, workspace, signals, advance: ms => { time += ms; } };
 }
 
 test('live link is short lived, single use and starts read-only', async () => {
@@ -30,16 +34,18 @@ test('live link is short lived, single use and starts read-only', async () => {
   await assert.rejects(live.operate(connect, old), { status: 403 });
   const link = live.issue();
   const { id } = await live.operate(connect, link);
+  await live.operate({ op: 'start', offer: 'v=0' }, id);
   await assert.rejects(live.operate(connect, link), { status: 403 });
-  assert.equal((await live.operate({ op: 'frame' }, id)).manual, false);
+  assert.equal((await live.operate({ op: 'sync' }, id)).manual, false);
   await assert.rejects(live.operate({ op: 'input' }, id), { status: 403 });
   advance(1800001);
-  await assert.rejects(live.operate({ op: 'frame' }, id), { status: 403 });
+  await assert.rejects(live.operate({ op: 'sync' }, id), { status: 403 });
 });
 
 test('manual lease excludes automation, pins background input and releases on timeout or handback', async () => {
   const { live, advance, calls } = fixture();
   const { id } = await live.operate({ op: 'connect' }, live.issue());
+  await live.operate({ op: 'start', offer: 'v=0' }, id);
   const { frame } = await live.operate({ op: 'take' }, id);
   let ran = false;
   const run = () => live.automate({ writeHead(code) { assert.equal(code, 409); }, end() {} }, () => { ran = true; });
@@ -47,7 +53,7 @@ test('manual lease excludes automation, pins background input and releases on ti
   assert.equal(ran, false);
   await live.operate({ op: 'input', action: 'type', text: '中文', tabId: 42, background: false, frame }, id);
   assert.deepEqual(calls.at(-1).args, { tabId: 5, windowId: 4, background: true, action: 'type', text: '中文' });
-  assert.equal((await live.operate({ op: 'frame' }, id)).frame, frame);
+  assert.equal((await live.operate({ op: 'sync' }, id)).frame, frame);
   advance(15001);
   await run();
   assert.equal(ran, true);
@@ -61,6 +67,7 @@ test('navigation, lost ownership and nested errors stop input', async () => {
   for (const change of [f => f.tab.url += 'new', f => f.workspace.validated = false, f => f.data.chrome_javascript.isError = true]) {
     const f = fixture();
     const { id } = await f.live.operate({ op: 'connect' }, f.live.issue());
+    await f.live.operate({ op: 'start', offer: 'v=0' }, id);
     const { frame } = await f.live.operate({ op: 'take' }, id);
     change(f);
     await assert.rejects(f.live.operate({ op: 'input', frame, action: 'key', text: 'Enter' }, id));
@@ -85,10 +92,12 @@ test('phone layout fits the hidden window and restores before automation and on 
     async restore() { changes.push('restored'); },
   };
   const { id } = await live.operate({ op: 'connect' }, live.issue());
+  await live.operate({ op: 'start', offer: 'v=0' }, id);
+  changes.length = 0;
   const viewport = { width: 384, height: 680 };
-  await live.operate({ op: 'frame', viewport }, id);
+  await live.operate({ op: 'sync', viewport }, id);
   await live.automate({}, () => changes.push('automation'));
-  await live.operate({ op: 'frame', viewport }, id);
+  await live.operate({ op: 'sync', viewport }, id);
   await live.operate({ op: 'close' }, id);
   assert.deepEqual(changes, [viewport, 'restored', 'automation', viewport, 'restored']);
 });
@@ -99,7 +108,9 @@ test('phone layout selects the managed tab inside a hidden window without focusi
   tab.active = false;
   data.chrome_switch_tab = { success: true, tabId: 5, windowId: 4 };
   const { id } = await live.operate({ op: 'connect' }, live.issue());
-  const frame = { op: 'frame', viewport: { width: 384, height: 695 } };
+  await live.operate({ op: 'start', offer: 'v=0' }, id);
+  calls.length = 0;
+  const frame = { op: 'sync', viewport: { width: 384, height: 695 } };
   await live.operate(frame, id);
   assert.deepEqual(calls[1], { name: 'chrome_switch_tab', args: { tabId: 5, windowId: 4, background: true } });
   workspace.visible = true;
@@ -121,21 +132,20 @@ test('phone viewport rejects invalid dimensions before executing any helper and 
   assert.equal(live.viewport.worker, undefined);
 });
 
-test('pending hidden input gets a paint without dispatching the action twice', async () => {
-  const { live, calls } = fixture();
+
+test('WebRTC uses a single offer and bounded heartbeats, never requests a screenshot', async () => {
+  const { live, calls, signals, advance, workspace } = fixture();
   const { id } = await live.operate({ op: 'connect' }, live.issue());
-  const { frame } = await live.operate({ op: 'take' }, id);
-  const upstream = live.runtime.upstreamSession;
-  const original = upstream.callTool;
-  let acknowledge;
-  upstream.callTool = async (name, args) => {
-    const result = await original(name, args);
-    if (name === 'chrome_computer') await new Promise(resolve => { acknowledge = resolve; });
-    if (name === 'chrome_screenshot') acknowledge();
-    return result;
-  };
-  await live.operate({ op: 'input', action: 'left_click', x: 0.5, y: 0.5, frame }, id);
-  assert.equal(calls.filter(c => c.name === 'chrome_computer').length, 1);
-  assert.equal(calls.at(-1).name, 'chrome_screenshot');
-  assert.equal(calls.at(-1).args.background, true);
+  await assert.rejects(live.operate({ op: 'take' }, id), { status: 412 });
+  const start = { op: 'start', offer: 'v=0' };
+  assert.equal((await live.operate(start, id)).answer, 'v=0');
+  await assert.rejects(live.operate(start, id));
+  await live.operate({ op: 'sync' }, id);
+  advance(3100);
+  await live.operate({ op: 'sync' }, id);
+  workspace.tabId++;
+  await assert.rejects(live.operate({ op: 'sync' }, id), { status: 412 });
+  await live.operate({ op: 'close' }, id);
+  assert.deepEqual(signals, ['start', 'keep', 'stop']);
+  assert.equal(calls.some(c => c.name === 'chrome_screenshot'), false);
 });

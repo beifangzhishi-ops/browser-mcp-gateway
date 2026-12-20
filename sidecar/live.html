@@ -10,8 +10,8 @@ header{border-bottom:1px solid #303943}b{letter-spacing:2px;color:#6be2ca}small{
 button,input{font:inherit;border:1px solid #394654;background:#273240;color:inherit;min-height:40px;border-radius:9px;padding:0 12px}
 button{cursor:pointer;white-space:nowrap}button:disabled{opacity:.45}#toggle{background:#76e4cb;color:#102721;font-weight:600}
 #toggle[aria-pressed=true]{background:#ffc680}main{flex:1;min-height:0;display:grid;place-items:center;overflow:hidden}
-img{display:block;max-width:100%;max-height:100%;user-select:none;-webkit-user-drag:none;-webkit-touch-callout:none}
-main{grid-template: minmax(0,1fr) / minmax(0,1fr)}body.control img{touch-action:none;cursor:crosshair}
+video{display:block;object-fit:cover;max-width:100%;max-height:100%;user-select:none;-webkit-user-drag:none;-webkit-touch-callout:none}
+main{grid-template: minmax(0,1fr) / minmax(0,1fr)}body.control video{touch-action:none;cursor:crosshair}
 input{flex:1;min-width:0;background:#101419;font-size:16px}section{overflow:auto;padding-bottom:0}
 footer{padding-bottom:max(10px,env(safe-area-inset-bottom))}aside{padding:9px;text-align:center;color:#b3c2cf;font-size:12px}
 [hidden]{display:none!important}button[aria-pressed=true]{border-color:#76e4cb;color:#76e4cb}
@@ -25,14 +25,14 @@ header{padding-top:max(8px,env(safe-area-inset-top))}
   aside{padding:5px;font-size:11px}
   section{padding-bottom:0;scrollbar-width:none}
   footer{padding-bottom:max(6px,env(safe-area-inset-bottom))}
-  img{width:100%;height:auto;object-fit:contain}
+  video{width:100%;height:100%;object-fit:cover}
   main{display:flex;align-items:center;justify-content:center}
 }
 @media(max-width:360px){b{display:none}}
 @media(max-height:500px){aside{display:none}#controls{display:flex}section,footer{flex:1;min-width:0}}
 </style>
 <header><b>BMG</b><small id="status" role="status">正在连接…</small><button id="fit" hidden>整页</button><button id="toggle" disabled>接管</button><button id="close">结束</button></header>
-<main><img alt="工作区画面" draggable="false" hidden></main>
+<main><video aria-label="工作区视频" autoplay muted playsinline disablepictureinpicture hidden></video></main>
 <aside id="hint">预览模式 · 接管后可操作页面</aside>
 <div id="controls" hidden>
 <section><button id="drag" aria-pressed="false">拖动</button><button data-key="Backspace">退格</button><button data-key="Enter">回车</button><button data-key="Tab">Tab</button><button data-key="Escape">Esc</button><button data-key="ctrl+a">全选</button></section>

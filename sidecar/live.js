@@ -1,5 +1,5 @@
 const find = selector => document.querySelector(selector);
-const toggle = find('#toggle'), field = find('input'), screenImage = find('img');
+const toggle = find('#toggle'), field = find('input'), video = find('video');
 const statusLine = find('#status'), hint = find('#hint'), drag = find('#drag');
 const fit = find('#fit'), stage = find('main');
 let adaptive = true;
@@ -9,18 +9,42 @@ function viewport() {
   if (!adaptive || fit.hidden || !width || !height) return undefined;
   return { width: Math.max(320, width), height: Math.min(1600, Math.max(240, height)) };
 }
+let resizeTimer;
+new ResizeObserver(() => {
+  clearTimeout(resizeTimer);
+  if (!ended && !video.hidden) resizeTimer = setTimeout(() => queue(() => refresh()), 160);
+}).observe(stage);
 fit.onclick = () => {
   adaptive = !adaptive;
   fit.textContent = adaptive ? '整页' : '适配';
   gesture = null;
   queue(() => refresh());
 };
+const peer = new RTCPeerConnection({ iceServers: [] });
+peer.ontrack = event => {
+  video.srcObject = event.streams[0] || new MediaStream([event.track]);
+  event.track.onended = () => stop('视频已结束');
+};
+peer.onconnectionstatechange = () => {
+  if (peer.connectionState === 'failed') stop('视频连接失败');
+};
+async function offerVideo() {
+  peer.addTransceiver('video', { direction: 'recvonly' });
+  await peer.setLocalDescription(await peer.createOffer());
+  if (peer.iceGatheringState !== 'complete') await new Promise(resolve => {
+    const timer = setTimeout(resolve, 2000);
+    peer.onicegatheringstatechange = () => {
+      if (peer.iceGatheringState === 'complete') { clearTimeout(timer); resolve(); }
+    };
+  });
+  return peer.localDescription.sdp;
+}
 let credential = location.hash.slice(1);
 history.replaceState(null, '', '/live');
 let manual = false, ended = false, frame, timer, gesture, dragging = false;
 const jobs = [];
-let running = false, nextFrame = 0;
-// Only user actions queue. A refresh is a deadline, never another waiting job.
+let running = false, nextSync = 0;
+// Video runs independently. Only ownership, layout and input share this queue.
 function queue(fn) {
   if (ended) return;
   jobs.push(fn);
@@ -33,7 +57,7 @@ async function pump() {
   try {
     if (!jobs.length) await refresh();
     while (!ended && jobs.length) await jobs.shift()();
-    if (!ended) timer = setTimeout(pump, Math.max(0, nextFrame - performance.now()));
+    if (!ended) timer = setTimeout(pump, Math.max(0, nextSync - performance.now()));
   } catch {
     stop('连接中断，请重新打开');
   } finally {
@@ -70,21 +94,33 @@ function stop(message) {
   clearTimeout(timer);
   request('close').catch(() => {});
   setMode(false);
-  screenImage.hidden = true;
-  screenImage.removeAttribute('src');
+  video.hidden = true;
+  peer.close();
+  video.srcObject = null;
   toggle.disabled = find('#close').disabled = true;
   statusLine.textContent = message;
   hint.textContent = '使用 bmgctl live 获取新的连接';
 }
-async function refresh(op = 'frame') {
-  const start = performance.now();
-  let result = await request(op, { viewport: viewport() });
+async function refresh(op = 'sync') {
+  if (ended) return;
+  const offer = op === 'start' ? await offerVideo() : undefined;
+  let result = await request(op, { viewport: viewport(), offer });
+  if (ended) return;
+  if (op === 'start') {
+    if (!result) throw new Error('Video busy');
+    video.hidden = false;
+    await peer.setRemoteDescription({ type: 'answer', sdp: result.answer });
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('No video')), 10000);
+      video.requestVideoFrameCallback(() => { clearTimeout(timeout); resolve(); });
+    });
+  }
   if (op === 'take' && result?.manual && !ended) {
     statusLine.textContent = '同步画面…';
     // A hidden Edge tab applies new layout metrics asynchronously after resizing.
     // Do not enable gestures on an intermediate frame from the previous layout.
     for (let i = 0; i < 4; i++) {
-      const next = await request('frame', { viewport: viewport() });
+      const next = await request('sync', { viewport: viewport() });
       if (ended) return;
       if (!next?.manual || next.frame === result.frame) {
         result = next;
@@ -99,14 +135,10 @@ async function refresh(op = 'frame') {
   }
   if (ended) return;
   if (result) {
-    if (screenImage.src !== result.image) {
-      const image = new Image();
-      image.src = result.image;
-      await image.decode();
-      if (ended) return;
-      screenImage.src = image.src;
-    }
-    screenImage.hidden = false;
+    const scale = Math.min(stage.clientWidth / result.width, stage.clientHeight / result.height);
+    video.style.width = result.width * scale + 'px';
+    video.style.height = result.height * scale + 'px';
+    video.hidden = false;
     frame = result.frame;
     if (manual !== result.manual) setMode(result.manual);
     statusLine.textContent = manual ? '已接管' : '实时预览';
@@ -114,7 +146,7 @@ async function refresh(op = 'frame') {
   } else {
     statusLine.textContent = '工作区忙，请稍候';
   }
-  nextFrame = result ? start + (manual ? 65 : 115) : performance.now() + 650;
+  nextSync = performance.now() + (result ? (manual ? 1000 : 3000) : 650);
 }
 toggle.onclick = () => {
   toggle.disabled = true;
@@ -165,7 +197,7 @@ function input(args, version = frame) {
       toggle.disabled = true;
       await request('release');
       hint.textContent = '操作结果未确认，已暂停接管，请核对页面';
-      nextFrame = performance.now();
+      nextSync = performance.now();
       return;
     }
     if (ended) return;
@@ -178,22 +210,21 @@ drag.onclick = () => {
   drag.setAttribute('aria-pressed', String(dragging));
 };
 function position(e) {
-  const r = screenImage.getBoundingClientRect();
-  const scale = Math.min(r.width / screenImage.naturalWidth, r.height / screenImage.naturalHeight);
-  const width = screenImage.naturalWidth * scale, height = screenImage.naturalHeight * scale;
+  const r = video.getBoundingClientRect();
+  const { width, height } = r;
   const clamp = v => Math.min(1, Math.max(0, v));
-  const x = (e.clientX - r.left - (r.width - width) / 2) / width;
-  const y = (e.clientY - r.top - (r.height - height) / 2) / height;
+  const x = (e.clientX - r.left) / width;
+  const y = (e.clientY - r.top) / height;
   return { x: clamp(x), y: clamp(y), outside: x < 0 || x > 1 || y < 0 || y > 1 };
 }
-screenImage.onpointerdown = e => {
-  if (!manual || !e.isPrimary || position(e).outside) return;
-  screenImage.setPointerCapture(e.pointerId);
+video.onpointerdown = e => {
+  if (!manual || !video.videoWidth || !e.isPrimary || position(e).outside) return;
+  video.setPointerCapture(e.pointerId);
   gesture = { start: position(e), x: e.clientX, y: e.clientY, frame, id: e.pointerId };
 };
-screenImage.onpointercancel = () => { gesture = null; };
-screenImage.oncontextmenu = e => e.preventDefault();
-screenImage.onpointerup = e => {
+video.onpointercancel = () => { gesture = null; };
+video.oncontextmenu = e => e.preventDefault();
+video.onpointerup = e => {
   if (gesture?.id !== e.pointerId) return;
   const g = gesture;
   gesture = null;
@@ -217,7 +248,7 @@ function scrollAt(point, dx, dy, version) {
   input({ action: 'scroll', ...point, direction, amount }, version);
 }
 let wheelX = 0, wheelY = 0, wheelTime = -Infinity;
-screenImage.onwheel = e => {
+video.onwheel = e => {
   if (!manual) return;
   e.preventDefault();
   const point = position(e);
@@ -246,5 +277,5 @@ queue(async () => {
   const session = await request('connect');
   if (!session) return stop('已有用户接管');
   credential = session.id;
-  await refresh();
+  await refresh('start');
 });
