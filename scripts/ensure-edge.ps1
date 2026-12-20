@@ -26,7 +26,7 @@ if ([string]::IsNullOrWhiteSpace($BootstrapStateFile)) {
 $stateDir = Split-Path -Parent $BootstrapStateFile
 New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
 $hideScript = Join-Path $PSScriptRoot "hide-workspace-window.ps1"
-$powershell = Join-Path $PSHOME "powershell.exe"
+$powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 
 function Invoke-BmgWindowHelper([string[]]$HelperArgs) {
     $previousPreference = $ErrorActionPreference

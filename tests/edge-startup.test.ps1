@@ -26,6 +26,9 @@ if ($script:starts.Count -ne 1 -or $script:starts[0].Style -ne "Hidden") { throw
 $bootstrap = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
 $expectedUrl = "http://127.0.0.1:18007/workspace-bootstrap?nonce=$($bootstrap.nonce)"
 if ($script:starts[0].Args -notcontains $expectedUrl) { throw "Startup Edge must use the owned bootstrap URL." }
+if ($script:starts[0].Args -notcontains "--allowlisted-extension-id=hbdgbgagpkpjffpklnamcljpakneikee") {
+    throw "Startup must authorize the installed BMG capture extension."
+}
 if ([int]$bootstrap.version -ne 1 -or [string]::IsNullOrWhiteSpace($bootstrap.nonce) -or
     [int64]$bootstrap.windowMarker -le 0) {
     throw "Bootstrap ownership state is invalid."
