@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import { LiveView } from './live.mjs';
 import { execFile } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
@@ -1490,19 +1489,6 @@ async function callWorkspaceTool(runtime, name, args = {}) {
 
 async function handleRequest(request, response, runtime) {
   const url = new URL(request.url || '/', 'http://127.0.0.1');
-  if (['/live', '/live.js', '/live/action'].includes(url.pathname)) {
-    return runtime.live.serve(request, response, url.pathname, readJson);
-  }
-  if (url.pathname === '/internal/live') {
-    if (!isAuthorizedLocalControlRequest(request, runtime) || !runtime.workspace.enabled) {
-      return sendJson(response, 403, { error: 'forbidden' }, { noStore: true });
-    }
-    return runtime.live.automate(response, async () => {
-      await ensureWorkspaceReady(runtime, { revalidate: true });
-      const link = 'http://127.0.0.1:' + runtime.server.address().port + '/live#' + runtime.live.issue();
-      sendJson(response, 200, { url: link }, { noStore: true });
-    });
-  }
   if (url.pathname === '/internal/ensure-workspace') {
     if (!isAuthorizedLocalControlRequest(request, runtime)) {
       sendJson(response, 403, { error: 'forbidden' }, { noStore: true });
@@ -1513,16 +1499,14 @@ async function handleRequest(request, response, runtime) {
       return;
     }
     try {
-      return await runtime.live.automate(response, async () => {
-        if (!runtime.preparingWorkspace) {
-          runtime.preparingWorkspace = ensureWorkspaceReady(
-            runtime,
-            { revalidate: true },
-          ).finally(() => { runtime.preparingWorkspace = null; });
-        }
-        const workspace = await runtime.preparingWorkspace;
-        sendJson(response, 200, { success: true, workspace }, { noStore: true });
-      });
+      if (!runtime.preparingWorkspace) {
+        runtime.preparingWorkspace = ensureWorkspaceReady(
+          runtime,
+          { revalidate: true },
+        ).finally(() => { runtime.preparingWorkspace = null; });
+      }
+      const workspace = await runtime.preparingWorkspace;
+      sendJson(response, 200, { success: true, workspace }, { noStore: true });
     } catch {
       sendJson(response, 503, { error: 'workspace_unavailable' }, { noStore: true });
     }
@@ -1545,12 +1529,8 @@ async function handleRequest(request, response, runtime) {
         sendJson(response, 400, { error: 'invalid_tool_call' }, { noStore: true });
         return;
       }
-      const invoke = async () => {
-        const result = await callWorkspaceTool(runtime, name, args || {});
-        sendJson(response, 200, { success: true, name, result }, { noStore: true });
-      };
-      if (name === 'bmg_workspace_status') await invoke();
-      else await runtime.live.automate(response, invoke);
+      const result = await callWorkspaceTool(runtime, name, args || {});
+      sendJson(response, 200, { success: true, name, result }, { noStore: true });
     } catch (error) {
       if (error instanceof UpstreamHttpError) {
         sendJson(response, 502, { error: 'upstream_tool_call_failed' }, { noStore: true });
@@ -1628,9 +1608,7 @@ async function handleRequest(request, response, runtime) {
     return;
   }
   if (url.pathname === MCP_PATH) {
-    const invoke = () => handleProtectedMcp(request, response, runtime, url);
-    if (request.method === 'POST') await runtime.live.automate(response, invoke);
-    else await invoke();
+    await handleProtectedMcp(request, response, runtime, url);
     return;
   }
   sendJson(response, 404, { error: 'not_found' });
@@ -1727,7 +1705,6 @@ export function createBmgServer(options = {}) {
     socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
   });
   runtime.server = server;
-  runtime.live = new LiveView(runtime);
   return runtime;
 }
 
@@ -1750,7 +1727,6 @@ export function listenBmgServer(runtime, port = runtime.config.port, host = runt
 
 export async function closeBmgServer(runtime) {
   await runtime.diagnostics.stop();
-  await runtime.live?.closeSession();
   await runtime.workspace?.close?.();
   await runtime.upstreamSession.close();
   if (!runtime.server.listening) {

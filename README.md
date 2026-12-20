@@ -5,18 +5,6 @@ Windows gateway around [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrom
 
 This repository wraps the upstream project, adds Microsoft Edge Native Messaging registration on Windows, and routes local automation through an independent loopback Sidecar. Legacy OAuth/public MCP functionality remains in the codebase but is not part of the active access path.
 
-## T3 实时预览与接管
-
-在运行 BMG 的电脑上执行 `bmgctl live`，把返回的 `url` 在 60 秒内用同机 T3 内置浏览器打开。手机端进入这个 T3 浏览器面板。链接使用一次，控制页在连接后清除地址中的凭据。会话持续 30 分钟，刷新或结束后重新生成链接。
-
-手机预览自动按 T3 面板的可用宽高调整隐藏 Edge 的窗口尺寸，网页按自身的响应式布局重新排版。点击「整页」恢复桌面尺寸，点击「适配」返回手机布局。结束预览、断线超时或自动化开始时恢复原窗口尺寸。
-
-页面默认预览 BMG 当前工作标签页。点击「接管」后，轻点执行点击，滑动滚动页面，开启「拖动」后滑动执行拖拽。先点网页输入框，再在底部输入中文或其他文字并点「发送文字」。回车、退格等按键由工具栏发送。点击「交还」继续预览，点击「结束」关闭会话。接管期间自动化调用返回 HTTP 409，最后一次接管请求后 15 秒释放控制权。
-
-Edge 扩展通过 tabCapture 采集工作标签页，同一窗口内的扩展后台标签页通过 WebRTC 将视频送到 T3 控制页，采集上限为 30 FPS。视频关闭音频，双方使用本机直连。Sidecar 签名绑定工作窗口和标签页的信令，接收操作并复核网页和视口。停止预览或连续 15 秒未收到续期时，扩展关闭视频轨道和传输标签页。
-
-首次启用视频时，保存并退出所有 Edge 窗口，运行 scripts/setup.ps1 -ExtensionOnly 更新扩展，再通过 scripts/stop.ps1 和 scripts/start.ps1 -EnsureWorkspace 启动服务。Edge 首个进程由 scripts/ensure-edge.ps1 启动，自动采集授权指定扩展 hbdgbgagpkpjffpklnamcljpakneikee。扩展在 Edge 的扩展管理页保持启用。
-
 ## ChatGPT plugin icon
 
 The ready-to-upload BMG MCP plugin icon is [`assets/bmg-mcp-icon.png`](assets/bmg-mcp-icon.png) (128 x 128 PNG, 9,183 bytes). Upload this file manually when creating or editing the ChatGPT MCP plugin; the icon upload must stay below 10,000 bytes. It is a static local/repository asset, not an image URL or an MCP endpoint, and does not change the BMG server's public tool schemas.

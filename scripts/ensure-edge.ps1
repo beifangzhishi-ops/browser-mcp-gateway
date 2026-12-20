@@ -26,7 +26,7 @@ if ([string]::IsNullOrWhiteSpace($BootstrapStateFile)) {
 $stateDir = Split-Path -Parent $BootstrapStateFile
 New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
 $hideScript = Join-Path $PSScriptRoot "hide-workspace-window.ps1"
-$powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+$powershell = Join-Path $PSHOME "powershell.exe"
 
 function Invoke-BmgWindowHelper([string[]]$HelperArgs) {
     $previousPreference = $ErrorActionPreference
@@ -100,7 +100,7 @@ $bootstrapUrl = "http://127.0.0.1:$Port/workspace-bootstrap?nonce=$nonce"
 } | ConvertTo-Json | Set-Content -LiteralPath $BootstrapStateFile -Encoding UTF8
 
 try {
-    Start-Process -FilePath $edge -ArgumentList @("--no-first-run", "--allowlisted-extension-id=hbdgbgagpkpjffpklnamcljpakneikee", "--new-window", $bootstrapUrl) -WindowStyle Hidden | Out-Null
+    Start-Process -FilePath $edge -ArgumentList @("--no-first-run", "--new-window", $bootstrapUrl) -WindowStyle Hidden | Out-Null
     Write-Output "BMG bootstrap action=create"
 }
 catch {

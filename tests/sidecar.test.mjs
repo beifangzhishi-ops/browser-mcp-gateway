@@ -33,8 +33,6 @@ import { inspectBrowserToolResponse } from '../scripts/check-bmg-live.mjs';
 import { BmgApprovalGate } from '../sidecar/approval/index.mjs';
 import { BmgTotpManager, totpForCounter } from '../sidecar/approval/totp.mjs';
 import './web-unlock.test.mjs';
-import './live.test.mjs';
-import './live-ui.test.mjs';
 
 const ISSUER = 'https://bmg.example.test/bmg';
 const RESOURCE = 'https://bmg.example.test/bmg/mcp';

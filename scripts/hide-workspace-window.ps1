@@ -1,4 +1,4 @@
-[CmdletBinding(DefaultParameterSetName = 'Nonce')]
+﻿[CmdletBinding(DefaultParameterSetName = 'Nonce')]
 param(
     [Parameter(Mandatory = $true, ParameterSetName = 'Nonce')]
     [ValidatePattern('^[A-Za-z0-9._-]+$')]
@@ -12,10 +12,6 @@ param(
     [switch]$Retire,
     [Parameter(ParameterSetName = 'Hwnd')]
     [switch]$InspectOnly,
-    [Parameter(ParameterSetName = 'Hwnd')]
-    [switch]$LiveViewport,
-    [int]$ExpectedProcessId,
-    [string]$ExpectedStart,
     [int]$TimeoutMs = 7000
 )
 
@@ -50,7 +46,6 @@ public static class BmgWorkspaceWin32 {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
-    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
     [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
@@ -119,7 +114,6 @@ function Get-BmgWindowInfo([IntPtr]$Hwnd) {
     }
 }
 
-if ($LiveViewport) { [void][BmgWorkspaceWin32]::SetProcessDPIAware() }
 $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
 do {
     $target = [IntPtr]::Zero
@@ -193,40 +187,6 @@ do {
             exit 0
         }
 
-        if ($LiveViewport) {
-            function Set-BmgHiddenSize([int]$Width, [int]$Height) {
-                $current = Get-BmgWindowInfo $target
-                if ($current.marker -ne $WindowMarker -or $current.processId -ne $ExpectedProcessId -or
-                    $current.processStartTimeUtc -ne $ExpectedStart -or $current.visible -or $current.minimized) {
-                    throw "Hidden workspace identity changed."
-                }
-                # SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
-                if (-not [BmgWorkspaceWin32]::SetWindowPos($target, [IntPtr]::Zero, 0, 0, $Width, $Height, 0x216)) {
-                    throw "Could not size hidden workspace."
-                }
-            }
-            $originalWidth = $info.right - $info.left
-            $originalHeight = $info.bottom - $info.top
-            $changed = $false
-            try {
-                while ($null -ne ($line = [Console]::ReadLine())) {
-                    if ($line -notmatch '^(\d{3,4}) (\d{3,4}) (\d{1,5}) (\d{1,5}) (\d{1,5})$') {
-                        throw "Invalid viewport."
-                    }
-                    $current = Get-BmgWindowInfo $target
-                    $scale = [double]$Matches[5] / 1000
-                    $w = ($current.right - $current.left) + ([int]$Matches[1] - [int]$Matches[3]) * $scale
-                    $h = ($current.bottom - $current.top) + ([int]$Matches[2] - [int]$Matches[4]) * $scale
-                    Set-BmgHiddenSize ([Math]::Max(320, [Math]::Min(2400, [int]$w))) ([Math]::Max(300, [Math]::Min(3000, [int]$h)))
-                    $changed = $true
-                    [Console]::WriteLine('sized')
-                }
-            } finally {
-                # EOF also restores the window if the Sidecar exits unexpectedly.
-                if ($changed) { Set-BmgHiddenSize $originalWidth $originalHeight }
-            }
-            exit 0
-        }
         if ($InspectOnly) {
             $info = Get-BmgWindowInfo $target
             $info | ConvertTo-Json -Compress

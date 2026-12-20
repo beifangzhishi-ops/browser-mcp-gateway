@@ -189,8 +189,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "BMG browser extension stability patch failed."
 }
 
-& $node.Source (Join-Path $PSScriptRoot "patch-extension-video.mjs") $extensionDir
-if ($LASTEXITCODE -ne 0) { throw "BMG video extension patch failed." }
+Write-Output ""
 Write-Output $(if ($Stage) { "Extension staged successfully; live extension was not changed." } else { "Setup complete." })
 Write-Output "Upstream reference commit: $upstreamCommit"
 if ($Stage) {
