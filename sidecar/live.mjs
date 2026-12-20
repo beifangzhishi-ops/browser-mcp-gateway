@@ -182,7 +182,10 @@ export class LiveView {
     check(session === this.session, 403);
     if (session.frame !== stamp) session.version = token();
     session.frame = stamp;
-    if (manual && this.controlling) workspace.markActivity();
+    if (manual && this.controlling && (body.op === 'take' || this.now() - session.lastActivity >= 5000)) {
+      session.lastActivity = this.now();
+      workspace.markActivity();
+    }
     return { manual: manual && this.controlling, frame: session.version, image: 'data:' + mimeType + ';base64,' + base64Data };
   }
 

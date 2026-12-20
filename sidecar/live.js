@@ -18,10 +18,28 @@ fit.onclick = () => {
 let credential = location.hash.slice(1);
 history.replaceState(null, '', '/live');
 let manual = false, ended = false, frame, timer, gesture, dragging = false;
-let tail = Promise.resolve();
-const queue = fn => {
-  tail = tail.then(() => ended ? undefined : fn()).catch(() => stop('连接中断，请重新打开'));
-};
+const jobs = [];
+let running = false, nextFrame = 0;
+// Only user actions queue. A refresh is a deadline, never another waiting job.
+function queue(fn) {
+  if (ended) return;
+  jobs.push(fn);
+  pump();
+}
+async function pump() {
+  if (running || ended) return;
+  clearTimeout(timer);
+  running = true;
+  try {
+    if (!jobs.length) await refresh();
+    while (!ended && jobs.length) await jobs.shift()();
+    if (!ended) timer = setTimeout(pump, Math.max(0, nextFrame - performance.now()));
+  } catch {
+    stop('连接中断，请重新打开');
+  } finally {
+    running = false;
+  }
+}
 async function request(op, args = {}) {
   const response = await fetch('/live/action', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-BMG-View': credential },
@@ -59,15 +77,17 @@ function stop(message) {
   hint.textContent = '使用 bmgctl live 获取新的连接';
 }
 async function refresh(op = 'frame') {
-  clearTimeout(timer);
+  const start = performance.now();
   const result = await request(op, { viewport: viewport() });
   if (ended) return;
   if (result) {
-    const image = new Image();
-    image.src = result.image;
-    await image.decode();
-    if (ended) return;
-    screenImage.src = image.src;
+    if (screenImage.src !== result.image) {
+      const image = new Image();
+      image.src = result.image;
+      await image.decode();
+      if (ended) return;
+      screenImage.src = image.src;
+    }
     screenImage.hidden = false;
     frame = result.frame;
     if (manual !== result.manual || toggle.disabled) setMode(result.manual);
@@ -76,20 +96,38 @@ async function refresh(op = 'frame') {
   } else {
     statusLine.textContent = '工作区忙，请稍候';
   }
-  timer = setTimeout(() => queue(() => refresh()), result ? (manual ? 100 : 380) : 650);
+  nextFrame = result ? start + (manual ? 65 : 115) : performance.now() + 650;
 }
-toggle.onclick = () => queue(async () => {
-  if (manual) {
-    await request('release');
-    setMode(false);
-    await refresh();
-  } else await refresh('take');
-});
+toggle.onclick = () => {
+  toggle.disabled = true;
+  queue(async () => {
+    if (manual) {
+      await request('release');
+      setMode(false);
+      await refresh();
+    } else {
+      // Measure the actual space left by the keyboard toolbar before taking the first frame.
+      find('#controls').hidden = false;
+      await refresh('take');
+      if (!manual) find('#controls').hidden = true;
+    }
+    toggle.disabled = ended;
+  });
+};
 find('#close').onclick = () => stop('已结束');
 window.addEventListener('pagehide', () => stop('已结束'));
+let pendingScroll;
 function input(args, version = frame) {
   if (!manual) return;
+  if (args.action === 'scroll' && pendingScroll && pendingScroll.version === version &&
+      pendingScroll.args.direction === args.direction &&
+      Math.hypot(args.x - pendingScroll.args.x, args.y - pendingScroll.args.y) < 0.08) {
+    pendingScroll.args.amount = Math.min(10, pendingScroll.args.amount + args.amount);
+    return;
+  }
+  pendingScroll = args.action === 'scroll' ? { args, version } : null;
   queue(async () => {
+    if (pendingScroll?.args === args) pendingScroll = null;
     if (!manual || version !== frame) return;
     if (!await request('input', { ...args, frame: version })) throw new Error('Busy');
     await refresh();
@@ -132,13 +170,21 @@ function scrollAt(point, dx, dy, version) {
   const amount = Math.min(10, Math.max(1, Math.round(Math.max(Math.abs(dx), Math.abs(dy)) / 60)));
   input({ action: 'scroll', ...point, direction, amount }, version);
 }
-let lastWheel = -Infinity;
+let wheelX = 0, wheelY = 0, wheelTime = -Infinity;
 screenImage.onwheel = e => {
   if (!manual) return;
   e.preventDefault();
-  if (performance.now() - lastWheel < 180) return;
-  lastWheel = performance.now();
-  scrollAt(position(e), e.deltaX, e.deltaY, frame);
+  const point = position(e);
+  if (point.outside) return;
+  const now = performance.now();
+  if (now - wheelTime > 180) wheelX = wheelY = 0;
+  wheelTime = now;
+  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stage.clientHeight : 1;
+  wheelX += e.deltaX * unit;
+  wheelY += e.deltaY * unit;
+  if (Math.max(Math.abs(wheelX), Math.abs(wheelY)) < 36) return;
+  scrollAt(point, wheelX, wheelY, frame);
+  wheelX = wheelY = 0;
 };
 for (const button of document.querySelectorAll('[data-key]')) {
   button.onclick = () => input({ action: 'key', text: button.dataset.key });
