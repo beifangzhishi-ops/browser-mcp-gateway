@@ -1,0 +1,176 @@
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+
+const page = readFileSync(new URL('./live.html', import.meta.url));
+const script = readFileSync(new URL('./live.js', import.meta.url));
+const token = () => randomBytes(32).toString('base64url');
+const keys = new Set(['Enter', 'Backspace', 'Tab', 'Escape', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'ctrl+a']);
+
+function check(ok, status = 400) {
+  if (!ok) throw Object.assign(new Error('Live request rejected'), { status });
+}
+
+export function computerInput(input, width, height) {
+  function point(p) {
+    const valid = n => Number.isFinite(n) && n >= 0 && n <= 1;
+    check(valid(p?.x) && valid(p?.y));
+    return { x: Math.min(width - 1, Math.floor(p.x * width)), y: Math.min(height - 1, Math.floor(p.y * height)) };
+  }
+  const { action, text } = input;
+  if (action === 'type' || action === 'key') {
+    check(action === 'key' ? keys.has(text) : typeof text === 'string' && text.length > 0 && text.length <= 4096);
+    return { action, text };
+  }
+  check(['left_click', 'right_click', 'left_click_drag', 'scroll'].includes(action));
+  const args = { action, coordinates: point(input) };
+  if (action === 'left_click_drag') args.startCoordinates = point(input.start);
+  if (action === 'scroll') {
+    check(['up', 'down', 'left', 'right'].includes(input.direction));
+    check(Number.isInteger(input.amount) && input.amount >= 1 && input.amount <= 10);
+    args.scrollDirection = input.direction;
+    args.scrollAmount = input.amount;
+  }
+  return args;
+}
+
+function unpack(result) {
+  check(result && !result.isError, 502);
+  const data = JSON.parse(result.content[0].text);
+  check(data && data.success !== false && !data.isError, 502);
+  return data.data?.content ? unpack(data.data) : data;
+}
+
+export class LiveView {
+  constructor(runtime, now = Date.now) {
+    this.runtime = runtime;
+    this.now = now;
+    this.automations = 0;
+  }
+
+  issue() {
+    this.ticket = token();
+    this.deadline = this.now() + 60000;
+    return this.ticket;
+  }
+
+  get controlling() {
+    return this.session?.lease > this.now() && this.session.expires > this.now();
+  }
+
+  async automate(response, operation) {
+    if (this.controlling || this.inputPending) {
+      response.writeHead(409, { 'Content-Type': 'application/json' });
+      response.end('{"error":"manual_control_active"}');
+      return;
+    }
+    this.automations++;
+    try {
+      await this.pending;
+      return await operation();
+    } finally {
+      this.automations--;
+    }
+  }
+
+  async operate(body, bearer) {
+    const now = this.now();
+    if (body.op === 'connect') {
+      check(this.ticket && bearer === this.ticket && now < this.deadline, 403);
+      check(!this.pending && !this.controlling, 409);
+      this.ticket = null;
+      this.session = { id: token(), expires: now + 1800000, lease: 0 };
+      return { id: this.session.id };
+    }
+    const session = this.session;
+    check(session && bearer === session.id && now < session.expires, 403);
+    if (body.op === 'release' || body.op === 'close') {
+      session.lease = 0;
+      session.frame = null;
+      if (body.op === 'close') this.session = null;
+      return {};
+    }
+    check(!this.automations && !this.pending, 409);
+    check(['take', 'frame', 'input'].includes(body.op));
+    if (body.op === 'take' || this.controlling) session.lease = now + 15000;
+    this.inputPending = body.op === 'input';
+    const work = this.dispatch(body, session);
+    this.pending = work.catch(() => {});
+    try {
+      return await work;
+    } catch (error) {
+      session.lease = 0;
+      session.frame = null;
+      throw error;
+    } finally {
+      this.pending = null;
+      this.inputPending = false;
+    }
+  }
+
+  async dispatch(body, session) {
+    const { workspace, upstreamSession } = this.runtime;
+    const { tabId, windowId } = workspace;
+    const target = { tabId, windowId, background: true };
+    const call = async (name, args) => {
+      check(workspace.validated && workspace.tabId === tabId && workspace.windowId === windowId &&
+        tabId && windowId && workspace.hwnd && workspace.windowMarker && !workspace.idleCleanup, 409);
+      return unpack((await upstreamSession.callTool(name, args)).result);
+    };
+    const { windows } = await call('get_windows_and_tabs', {});
+    const tab = windows.find(w => w.windowId === windowId)?.tabs.find(t => t.tabId === tabId);
+    check(tab, 412);
+    const manual = this.controlling;
+    let stamp;
+    if (manual) {
+      const metrics = await call('chrome_javascript', {
+        ...target, code: 'return [window.innerWidth,window.innerHeight,performance.timeOrigin / 1000];',
+      });
+      const size = JSON.parse(metrics.result);
+      check(Array.isArray(size) && size.length === 3 && size.every(n => Number.isFinite(n) && n > 0), 502);
+      stamp = JSON.stringify([tabId, windowId, tab.url, size]);
+      if (body.op === 'input') {
+        check(session === this.session && this.controlling && session.frame === stamp && body.frame === session.version, 412);
+        const input = computerInput(body, ...size);
+        session.frame = null;
+        const result = await call('chrome_computer', { ...target, ...input });
+        check(result.success === true, 502);
+        workspace.markActivity();
+        return {};
+      }
+    }
+    check(body.op !== 'input', 403);
+    const { base64Data, mimeType } = await call('chrome_screenshot', {
+      ...target, fullPage: false, savePng: false, storeBase64: true,
+    });
+    check(['image/png', 'image/jpeg', 'image/webp'].includes(mimeType) && base64Data, 502);
+    check(session === this.session, 403);
+    if (session.frame !== stamp) session.version = token();
+    session.frame = stamp;
+    if (manual && this.controlling) workspace.markActivity();
+    return { manual: manual && this.controlling, frame: session.version, image: 'data:' + mimeType + ';base64,' + base64Data };
+  }
+
+  async serve(req, res, path, readJson) {
+    const host = '127.0.0.1:' + this.runtime.server.address().port;
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    try {
+      check(req.socket.remoteAddress === '127.0.0.1' && req.headers.host === host, 403);
+      if (req.method === 'GET' && ['/live', '/live.js'].includes(path)) {
+        res.setHeader('Content-Type', (path === '/live' ? 'text/html' : 'text/javascript') + '; charset=utf-8');
+        return res.end(path === '/live' ? page : script);
+      }
+      check(path === '/live/action' && req.method === 'POST' && req.headers.origin === 'http://' + host &&
+        req.headers['content-type'] === 'application/json', 403);
+      const body = await readJson(req);
+      const data = await this.operate(body, req.headers['x-bmg-view']);
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(data));
+    } catch (error) {
+      res.writeHead(error.status || 502);
+      res.end();
+    }
+  }
+}

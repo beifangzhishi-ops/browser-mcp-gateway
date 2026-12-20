@@ -5,6 +5,14 @@ Windows gateway around [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrom
 
 This repository wraps the upstream project, adds Microsoft Edge Native Messaging registration on Windows, and routes local automation through an independent loopback Sidecar. Legacy OAuth/public MCP functionality remains in the codebase but is not part of the active access path.
 
+## T3 实时预览与接管
+
+在运行 BMG 的电脑上执行 `bmgctl live`，把返回的 `url` 在 60 秒内用同机 T3 内置浏览器打开。手机端进入这个 T3 浏览器面板。链接使用一次，控制页在连接后清除地址中的凭据。会话持续 30 分钟，刷新或结束后重新生成链接。
+
+页面默认预览 BMG 当前工作标签页。点击「接管」后，轻点执行点击，滑动滚动页面，开启「拖动」后滑动执行拖拽。先点网页输入框，再在底部输入中文或其他文字并点「发送文字」。回车、退格等按键由工具栏发送。点击「交还」继续预览，点击「结束」关闭会话。接管期间自动化调用返回 HTTP 409，最后一次接管请求后 15 秒释放控制权。
+
+Sidecar 通过本机 HTTP 长连接按需获取后台截图，上一帧解码完成后再请求下一帧。控制页以图像显示区域计算触点比例，Sidecar 按页面 CSS 视口换算坐标并复核工作标签页。连接入口仅绑定 127.0.0.1，手机通过 T3 面板操作。
+
 ## ChatGPT plugin icon
 
 The ready-to-upload BMG MCP plugin icon is [`assets/bmg-mcp-icon.png`](assets/bmg-mcp-icon.png) (128 x 128 PNG, 9,183 bytes). Upload this file manually when creating or editing the ChatGPT MCP plugin; the icon upload must stay below 10,000 bytes. It is a static local/repository asset, not an image URL or an MCP endpoint, and does not change the BMG server's public tool schemas.

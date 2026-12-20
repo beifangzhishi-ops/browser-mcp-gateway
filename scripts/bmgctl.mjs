@@ -88,6 +88,11 @@ const headers = {
   'X-BMG-Local-Secret': secret,
 };
 
+if (command === 'live') {
+  print(await requestJson(baseUrl, '/internal/live', { method: 'POST', headers, body: '{}' }));
+  process.exit(0);
+}
+
 if (command === 'workspace') {
   print(await requestJson(baseUrl, '/internal/ensure-workspace', {
     method: 'POST',
@@ -113,7 +118,7 @@ if (command === 'show') {
   if (!toolName) fail('Usage: bmgctl call <tool> [--args JSON|--args-base64 BASE64]', null, 2);
   toolArgs = parseToolArguments(rest.slice(1));
 } else if (!toolName) {
-  fail('Unknown command. Use health, workspace, show, hide, or call.', null, 2);
+  fail('Unknown command. Use health, workspace, live, show, hide, or call.', null, 2);
 }
 
 const result = await requestJson(baseUrl, '/internal/tool-call', {

@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { LiveView, computerInput } from '../sidecar/live.mjs';
+
+function fixture() {
+  let time = 100;
+  const calls = [];
+  const workspace = { validated: true, windowId: 4, tabId: 5, hwnd: 6, windowMarker: 7, markActivity() {} };
+  const tab = { tabId: 5, url: 'https://example.org/' };
+  const data = {
+    get_windows_and_tabs: { windows: [{ windowId: 4, tabs: [tab] }] },
+    chrome_screenshot: { mimeType: 'image/png', base64Data: 'YWJj' },
+    chrome_javascript: { result: '[1280,720,123]' },
+    chrome_computer: { success: true },
+  };
+  const upstreamSession = { async callTool(name, args) {
+    calls.push({ name, args });
+    const wrap = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
+    return { result: wrap({ data: wrap(data[name]) }) };
+  } };
+  const live = new LiveView({ workspace, upstreamSession }, () => time);
+  return { live, calls, tab, data, workspace, advance: ms => { time += ms; } };
+}
+
+test('live link is short lived, single use and starts read-only', async () => {
+  const { live, advance } = fixture();
+  const old = live.issue();
+  advance(60001);
+  const connect = { op: 'connect' };
+  await assert.rejects(live.operate(connect, old), { status: 403 });
+  const link = live.issue();
+  const { id } = await live.operate(connect, link);
+  await assert.rejects(live.operate(connect, link), { status: 403 });
+  assert.equal((await live.operate({ op: 'frame' }, id)).manual, false);
+  await assert.rejects(live.operate({ op: 'input' }, id), { status: 403 });
+  advance(1800001);
+  await assert.rejects(live.operate({ op: 'frame' }, id), { status: 403 });
+});
+
+test('manual lease excludes automation, pins background input and releases on timeout or handback', async () => {
+  const { live, advance, calls } = fixture();
+  const { id } = await live.operate({ op: 'connect' }, live.issue());
+  const { frame } = await live.operate({ op: 'take' }, id);
+  let ran = false;
+  const run = () => live.automate({ writeHead(code) { assert.equal(code, 409); }, end() {} }, () => { ran = true; });
+  await run();
+  assert.equal(ran, false);
+  await live.operate({ op: 'input', action: 'type', text: '中文', tabId: 42, background: false, frame }, id);
+  assert.deepEqual(calls.at(-1).args, { tabId: 5, windowId: 4, background: true, action: 'type', text: '中文' });
+  advance(15001);
+  await run();
+  assert.equal(ran, true);
+  await live.operate({ op: 'take' }, id);
+  await live.operate({ op: 'release' }, id);
+  assert.equal(live.controlling, false);
+  await live.automate({}, () => assert.rejects(live.operate({ op: 'take' }, id), { status: 409 }));
+});
+
+test('navigation, lost ownership and nested errors stop input', async () => {
+  for (const change of [f => f.tab.url += 'new', f => f.workspace.validated = false, f => f.data.chrome_javascript.isError = true]) {
+    const f = fixture();
+    const { id } = await f.live.operate({ op: 'connect' }, f.live.issue());
+    const { frame } = await f.live.operate({ op: 'take' }, id);
+    change(f);
+    await assert.rejects(f.live.operate({ op: 'input', frame, action: 'key', text: 'Enter' }, id));
+    assert.equal(f.calls.some(c => c.name === 'chrome_computer'), false);
+    assert.equal(f.live.controlling, false);
+  }
+});
+
+test('coordinates use CSS pixels and client cannot inject actions or key chords', () => {
+  assert.deepEqual(computerInput({ action: 'left_click_drag', x: 1, y: 0.5, start: { x: 0, y: 0 } }, 800, 600),
+    { action: 'left_click_drag', coordinates: { x: 799, y: 300 }, startCoordinates: { x: 0, y: 0 } });
+  for (const input of [{ action: 'key', text: 'ctrl+l' }, { action: 'resize_page' }, { action: 'left_click', x: 1.1, y: 0 }]) {
+    assert.throws(() => computerInput(input, 800, 600));
+  }
+});

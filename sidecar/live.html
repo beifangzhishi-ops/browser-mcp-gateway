@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>BMG · 实时工作区</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101419;color:#eef3f8;font:14px system-ui;display:flex;flex-direction:column;height:100dvh}
+header,footer,section{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#1a2028}
+header{border-bottom:1px solid #303943}b{letter-spacing:2px;color:#6be2ca}small{color:#acbbc9;flex:1}
+button,input{font:inherit;border:1px solid #394654;background:#273240;color:inherit;min-height:40px;border-radius:9px;padding:0 12px}
+button{cursor:pointer;white-space:nowrap}button:disabled{opacity:.45}#toggle{background:#76e4cb;color:#102721;font-weight:600}
+#toggle[aria-pressed=true]{background:#ffc680}main{flex:1;min-height:0;display:grid;place-items:center;overflow:hidden}
+img{display:block;max-width:100%;max-height:100%;user-select:none;-webkit-user-drag:none;-webkit-touch-callout:none}
+main{grid-template: minmax(0,1fr) / minmax(0,1fr)}body.control img{touch-action:none;cursor:crosshair}
+input{flex:1;min-width:0;background:#101419;font-size:16px}section{overflow:auto;padding-bottom:0}
+footer{padding-bottom:max(10px,env(safe-area-inset-bottom))}aside{padding:9px;text-align:center;color:#b3c2cf;font-size:12px}
+[hidden]{display:none!important}button[aria-pressed=true]{border-color:#76e4cb;color:#76e4cb}
+</style>
+<header><b>BMG</b><small id="status" role="status">正在连接…</small><button id="toggle" disabled>接管</button><button id="close">结束</button></header>
+<main><img alt="工作区画面" draggable="false" hidden></main>
+<aside id="hint">预览模式 · 接管后可操作页面</aside>
+<div id="controls" hidden>
+<section><button id="drag" aria-pressed="false">拖动</button><button data-key="Backspace">退格</button><button data-key="Enter">回车</button><button data-key="Tab">Tab</button><button data-key="Escape">Esc</button><button data-key="ctrl+a">全选</button></section>
+<footer><input type="password" placeholder="输入文字，支持中文" autocomplete="off" maxlength="4096" aria-label="发送到当前输入框"><button id="send">发送文字</button></footer>
+</div>
+<script src="/live.js"></script>
+</html>
